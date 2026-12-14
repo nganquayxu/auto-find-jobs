@@ -1,0 +1,20 @@
+name = "job-hunter"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Subdomain riêng, không đụng tới trang portfolio ở nganpt.space
+routes = [{ pattern = "jobs.nganpt.space", custom_domain = true }]
+
+[[kv_namespaces]]
+binding = "STATE"
+id = "REPLACE_WITH_KV_ID"   # lấy từ: wrangler kv namespace create STATE
+
+[triggers]
+crons = ["0 1 * * *"]   # 01:00 UTC = 08:00 giờ VN
+
+[vars]
+KEYWORDS = "marketing,growth,seo"
+MIN_SCORE = "70"
+
+# Secrets (KHÔNG ghi vào file này), đặt bằng `wrangler secret put` hoặc trong dashboard:
+#   GEMINI_API_KEY, NOTION_TOKEN, NOTION_DB_ID, ADMIN_PASSWORD
