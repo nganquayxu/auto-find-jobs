@@ -17,4 +17,4 @@ KEYWORDS = "marketing,growth,seo"
 MIN_SCORE = "70"
 
 # Secrets (KHÔNG ghi vào file này), đặt bằng `wrangler secret put` hoặc trong dashboard:
-#   GEMINI_API_KEY, NOTION_TOKEN, NOTION_DB_ID, ADMIN_PASSWORD
+#   GEMINI_API_KEY, ADMIN_PASSWORD

@@ -1,5 +1,4 @@
 const GEMINI = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
-const NOTION = { "Notion-Version": "2022-06-28", "Content-Type": "application/json" };
 const UA = { "User-Agent": "job-hunter/1.0 (personal use)" };
 
 const esc = s => (s || "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -104,21 +103,10 @@ async function scoreBatch(env, profile, jobs) {
   return JSON.parse(txt);
 }
 
-// ---------- Ghi vào Notion ----------
-async function saveToNotion(env, j, s) {
-  const t = v => [{ text: { content: String(v).slice(0, 1900) } }];
-  await fetch("https://api.notion.com/v1/pages", {
-    method: "POST",
-    headers: { ...NOTION, Authorization: `Bearer ${env.NOTION_TOKEN}` },
-    body: JSON.stringify({
-      parent: { database_id: env.NOTION_DB_ID },
-      properties: {
-        Name: { title: t(j.title) }, Company: { rich_text: t(j.company) }, URL: { url: j.url },
-        Score: { number: s.score }, Reason: { rich_text: t(s.reason) }, Status: { select: { name: "Mới" } },
-      },
-    }),
-  });
-}
+// ---------- Danh sách job đạt điểm, lưu trong KV (khóa "jobs") ----------
+const STATUSES = ["Mới", "Đã apply", "Phỏng vấn", "Từ chối", "Bỏ qua"];
+const MAX_JOBS = 300;
+const loadJobs = async env => JSON.parse((await env.STATE.get("jobs")) || "[]");
 
 // Xếp xen kẽ giữa các nguồn (mới nhất trước) để một nguồn nhiều job không chiếm hết suất 20 job/ngày
 function interleave(jobs) {
@@ -139,15 +127,25 @@ async function run(env) {
   const { jobs, stats } = await fetchJobs(env);
   const fresh = interleave(jobs.filter(j => !seen.includes(j.url))).slice(0, 20)
     .map(j => ({ ...j, desc: strip(typeof j.desc === "function" ? j.desc() : j.desc).slice(0, 1500) }));
-  let added = 0;
+  const hits = [], done = [];
+  let failed = 0;
   for (let i = 0; i < fresh.length; i += 10) {
     const batch = fresh.slice(i, i + 10);
-    for (const s of await scoreBatch(env, profile, batch)) {
-      if (batch[s.i] && s.score >= +env.MIN_SCORE) { await saveToNotion(env, batch[s.i], s); added++; }
-    }
+    try {
+      for (const s of await scoreBatch(env, profile, batch)) {
+        const j = batch[s.i];
+        if (j && s.score >= +env.MIN_SCORE)
+          hits.push({ title: j.title, company: j.company, url: j.url, source: j.source, score: s.score,
+            reason: s.reason, date: new Date().toISOString().slice(0, 10), status: "Mới" });
+      }
+      done.push(...batch.map(j => j.url));   // chỉ đánh dấu "đã xét" những job chấm điểm thành công
+    } catch { failed += batch.length; }
   }
-  await env.STATE.put("seen", JSON.stringify([...seen, ...fresh.map(j => j.url)].slice(-500)));
-  const log = `${new Date().toISOString()} — nguồn [${stats.join(" ")}] — xét ${fresh.length} job mới, thêm ${added} vào Notion`;
+  const stored = await loadJobs(env);
+  await env.STATE.put("jobs", JSON.stringify([...hits, ...stored.filter(x => !hits.some(h => h.url === x.url))].slice(0, MAX_JOBS)));
+  await env.STATE.put("seen", JSON.stringify([...seen, ...done].slice(-500)));
+  const log = `${new Date().toISOString()} — nguồn [${stats.join(" ")}] — xét ${done.length} job mới, thêm ${hits.length} vào danh sách` +
+    (failed ? `, ${failed} job chấm điểm lỗi (sẽ thử lại lần sau)` : "");
   await env.STATE.put("lastRun", log);
   return log;
 }
@@ -172,31 +170,61 @@ async function importProfile(env, form) {
 }
 
 // ---------- Trang quản lý ----------
-const page = (profile, log, msg) => `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>Job Hunter</title><body style="font:15px system-ui;max-width:720px;margin:2rem auto;padding:0 1rem">
-<h2>Job Hunter</h2>${msg ? `<p><b>${esc(msg)}</b></p>` : ""}<p>Lần chạy cuối: ${esc(log) || "chưa có"}</p>
-<form method=post action=/run><button>Chạy ngay</button></form><hr>
+const safeUrl = u => (/^https?:\/\//i.test(u) ? u : "#");   // chặn link javascript: lẫn trong dữ liệu feed
+
+// filter: "" = đang theo dõi (ẩn "Bỏ qua"), "all" = tất cả, hoặc đúng tên một trạng thái
+const page = ({ profile, log, msg, jobs, filter }) => {
+  const shown = jobs.filter(j => filter === "all" || (filter ? j.status === filter : j.status !== "Bỏ qua"))
+    .sort((a, b) => b.date.localeCompare(a.date) || b.score - a.score);
+  const count = s => jobs.filter(j => j.status === s).length;
+  const tab = (v, label) =>
+    `<a href="/?f=${encodeURIComponent(v)}" style="margin-right:14px;${filter === v ? "font-weight:700;text-decoration:none" : ""}">${label}</a>`;
+  const rows = shown.map(j => `<tr style="border-top:1px solid #8884"><td style="padding:10px 8px;font-weight:700">${j.score}</td>
+<td style="padding:10px 8px"><a href="${esc(safeUrl(j.url))}" target=_blank rel="noopener noreferrer">${esc(j.title)}</a><br>
+<small>${esc(j.company)} · ${esc(j.source)} · ${esc(j.date)}</small><br><small style="opacity:.75">${esc(j.reason)}</small></td>
+<td style="padding:10px 8px"><form method=post action=/status><input type=hidden name=url value="${esc(j.url)}">
+<input type=hidden name=f value="${esc(filter)}"><select name=status onchange="this.form.submit()">
+${STATUSES.map(s => `<option${s === j.status ? " selected" : ""}>${s}</option>`).join("")}</select></form></td></tr>`).join("");
+  return `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Job Hunter</title><body style="font:15px system-ui;max-width:900px;margin:2rem auto;padding:0 1rem">
+<h2>Job Hunter</h2>${msg ? `<p><b>${esc(msg)}</b></p>` : ""}
+<p><small>Lần chạy cuối: ${esc(log) || "chưa có"}</small></p>
+<p>${tab("", "Đang theo dõi")}${STATUSES.map(s => tab(s, `${s} (${count(s)})`)).join("")}${tab("all", "Tất cả")}</p>
+<table style="width:100%;border-collapse:collapse">${rows || `<tr><td style="padding:16px 8px;opacity:.7">Chưa có job nào ở mục này.</td></tr>`}</table>
+<hr><form method=post action=/run><button>Chạy ngay</button></form>
+<details style="margin-top:1rem"><summary>Profile &amp; import CV</summary>
 <h3>Import (sẽ nối vào profile)</h3>
 <form method=post action=/import enctype=multipart/form-data>
 PDF CV: <input type=file name=pdf accept=.pdf><br><br>Website: <input name=url value="https://nganpt.space" size=40><br><br>
-<button>Import</button></form><hr>
+<button>Import</button></form>
 <h3>Profile (sửa được)</h3>
-<form method=post action=/profile><textarea name=profile rows=18 style="width:100%">${esc(profile)}</textarea><br><button>Lưu profile</button></form>`;
+<form method=post action=/profile><textarea name=profile rows=18 style="width:100%">${esc(profile)}</textarea><br><button>Lưu profile</button></form>
+</details>`;
+};
 
 export default {
   async scheduled(_ev, env, ctx) { ctx.waitUntil(run(env)); },
   async fetch(req, env) {
     if (req.headers.get("Authorization") !== "Basic " + btoa("admin:" + env.ADMIN_PASSWORD))
       return new Response("Cần đăng nhập", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="jobs"' } });
-    const path = new URL(req.url).pathname;
-    let msg = "";
+    const url = new URL(req.url), path = url.pathname;
     if (req.method === "POST") {
       const form = await req.formData();
+      let msg = "";
       if (path === "/run") msg = await run(env);
       if (path === "/import") { await importProfile(env, form); msg = "Đã import"; }
       if (path === "/profile") { await env.STATE.put("profile", form.get("profile")); msg = "Đã lưu"; }
+      if (path === "/status") {
+        const jobs = await loadJobs(env);
+        const j = jobs.find(x => x.url === form.get("url")), s = form.get("status");
+        if (j && STATUSES.includes(s)) { j.status = s; await env.STATE.put("jobs", JSON.stringify(jobs)); }
+      }
+      // chuyển hướng để F5 không gửi lại form
+      return Response.redirect(`${url.origin}/?${new URLSearchParams({ f: form.get("f") || "", m: msg })}`, 303);
     }
-    return new Response(page(await env.STATE.get("profile"), await env.STATE.get("lastRun"), msg),
-      { headers: { "content-type": "text/html;charset=utf-8" } });
+    return new Response(page({
+      profile: await env.STATE.get("profile"), log: await env.STATE.get("lastRun"), jobs: await loadJobs(env),
+      filter: url.searchParams.get("f") || "", msg: url.searchParams.get("m") || "",
+    }), { headers: { "content-type": "text/html;charset=utf-8" } });
   },
 };
