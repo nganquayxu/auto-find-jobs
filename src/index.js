@@ -4,6 +4,8 @@ const UA = { "User-Agent": "job-hunter/1.0 (personal use)" };
 const esc = s => (s || "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const strip = h => (h || "").replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<[^>]+>/g, " ")
   .replace(/&nbsp;|&amp;|&#\d+;/g, " ").replace(/\s+/g, " ").trim();
+const dec = s => (s || "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
+  .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n));
 const daysOld = d => (d ? (Date.now() - new Date(d).getTime()) / 864e5 : 0);
 const getJSON = async url => {
   const r = await fetch(url, { headers: UA });
@@ -258,7 +260,7 @@ h2{font:700 32px/1.1 var(--sans);letter-spacing:-.03em;margin:8px 0 8px}
 .info span{display:block}.info .v{font:500 14px/1.4 var(--sans);margin-top:2px}
 .bot{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 .bot form{margin:0}
-.rt{border-radius:16px;background:#fff;border:1px solid var(--line);color:var(--fg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:20px 12px;text-align:center}
+.rt{border-radius:16px;background:#000;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:20px 12px;text-align:center}
 .ring{position:relative;width:92px;height:92px}.ring svg{transform:rotate(-90deg)}
 .ring b{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font:700 26px/1 var(--sans)}.ring b small{font-size:13px;margin:6px 0 0 1px}
 .rt .lab{font:700 13px/1.3 var(--sans);letter-spacing:.06em;text-transform:uppercase}
@@ -283,8 +285,8 @@ input[type=file]::file-selector-button{background:transparent;color:var(--fg);bo
 
 const ring = s => {   // vòng tròn phần trăm kiểu Jobright
   const C = 2 * Math.PI * 38, v = Math.max(0, Math.min(100, +s || 0));
-  return `<div class=ring><svg width=92 height=92 viewBox="0 0 92 92"><circle cx=46 cy=46 r=38 fill=none stroke="#0000001a" stroke-width=5 />
-<circle cx=46 cy=46 r=38 fill=none stroke="#000" stroke-width=5 stroke-linecap=round stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${(C * (1 - v / 100)).toFixed(1)}" /></svg><b>${v}<small>%</small></b></div>`;
+  return `<div class=ring><svg width=92 height=92 viewBox="0 0 92 92"><circle cx=46 cy=46 r=38 fill=none stroke="#ffffff2e" stroke-width=5 />
+<circle cx=46 cy=46 r=38 fill=none stroke="#fff" stroke-width=5 stroke-linecap=round stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${(C * (1 - v / 100)).toFixed(1)}" /></svg><b>${v}<small>%</small></b></div>`;
 };
 
 // filter: "" = đang theo dõi (ẩn "Bỏ qua"), "all" = tất cả, hoặc đúng tên một trạng thái
@@ -297,8 +299,8 @@ const page = ({ profile, log, msg, jobs, filter, lang }) => {
   const age = d => { const n = Math.floor(daysOld(d)); return n <= 0 ? t.today : t.ago(n); };
   const rows = shown.map(j => `<div class=job><div class=jl>
 <div class=pills><span class="pill g">${esc(age(j.date))}</span><span class=pill>${esc(j.source)}</span></div>
-<a class=t href="${esc(safeUrl(j.url))}" target=_blank rel="noopener noreferrer">${esc(j.title)}</a>
-<p class=co><b>${esc(j.company)}</b>${(lang === "en" ? j.reason_en || j.reason : j.reason) ? " / " + esc(lang === "en" ? j.reason_en || j.reason : j.reason) : ""}</p>
+<a class=t href="${esc(safeUrl(j.url))}" target=_blank rel="noopener noreferrer">${esc(dec(j.title))}</a>
+<p class=co><b>${esc(dec(j.company))}</b>${(lang === "en" ? j.reason_en || j.reason : j.reason) ? " / " + esc(lang === "en" ? j.reason_en || j.reason : j.reason) : ""}</p>
 <div class=info><div><span class=eyebrow>${t.source}</span><span class=v>${esc(j.source)}</span></div><div><span class=eyebrow>${t.added}</span><span class=v>${esc(j.date)}</span></div></div>
 <div class=bot><form method=post action=/status><input type=hidden name=url value="${esc(j.url)}"><input type=hidden name=f value="${esc(filter)}">
 <select name=status onchange="this.form.submit()">${STATUSES.map(s => `<option value="${s}"${s === j.status ? " selected" : ""}>${t.st[s]}</option>`).join("")}</select></form>
