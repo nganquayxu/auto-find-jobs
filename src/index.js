@@ -126,7 +126,7 @@ async function run(env) {
   if (!profile) return "noprofile";
   const seen = JSON.parse((await env.STATE.get("seen")) || "[]");
   const { jobs, stats } = await fetchJobs(env);
-  const fresh = interleave(jobs.filter(j => !seen.includes(j.url))).slice(0, 20)
+  const fresh = interleave(jobs.filter(j => !seen.includes(j.url))).slice(0, +env.MAX_PER_RUN || 60)
     .map(j => ({ ...j, desc: strip(typeof j.desc === "function" ? j.desc() : j.desc).slice(0, 1500) }));
   const hits = [], done = [];
   let failed = 0;
