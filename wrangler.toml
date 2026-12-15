@@ -2,12 +2,12 @@ name = "job-hunter"
 main = "src/index.js"
 compatibility_date = "2026-12-01"
 
-# Subdomain riêng, không đụng tới trang portfolio ở nganpt.space
-routes = [{ pattern = "jobs.nganpt.space", custom_domain = true }]
+# Tên miền jobs.nganpt.space được gắn thủ công trong Cloudflare (DNS + Workers Routes),
+# nên KHÔNG khai báo routes ở đây để tránh deploy ghi đè hoặc báo trùng bản ghi DNS.
 
 [[kv_namespaces]]
 binding = "STATE"
-id = "REPLACE_WITH_KV_ID"   # lấy từ: wrangler kv namespace create STATE
+id = "e325291d8b35468e89ff4f5ce10a71e1"   # namespace "state" đã tạo trong dashboard
 
 [triggers]
 crons = ["0 1 * * *"]   # 01:00 UTC = 08:00 giờ VN
@@ -16,5 +16,5 @@ crons = ["0 1 * * *"]   # 01:00 UTC = 08:00 giờ VN
 KEYWORDS = "marketing,growth,seo"
 MIN_SCORE = "70"
 
-# Secrets (KHÔNG ghi vào file này), đặt bằng `wrangler secret put` hoặc trong dashboard:
+# Secrets (KHÔNG ghi vào file này), đặt trong dashboard:
 #   GEMINI_API_KEY, ADMIN_PASSWORD
