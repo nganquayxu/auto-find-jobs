@@ -89,7 +89,7 @@ async function fetchJobs(env) {
   const stats = [], all = [];
   results.forEach((r, i) => {
     if (r.status === "fulfilled") { stats.push(`${names[i]}:${r.value.length}`); all.push(...r.value.map(j => ({ ...j, source: names[i] }))); }
-    else stats.push(`${names[i]}:lỗi(${r.reason.message})`);
+    else stats.push(`${names[i]}:ERR(${r.reason.message})`);
   });
   const jobs = all
     .filter(j => j.url && j.title && daysOld(j.date) <= 30 &&
@@ -147,10 +147,9 @@ async function run(env) {
   const stored = await loadJobs(env);
   await env.STATE.put("jobs", JSON.stringify([...hits, ...stored.filter(x => !hits.some(h => h.url === x.url))].slice(0, MAX_JOBS)));
   await env.STATE.put("seen", JSON.stringify([...seen, ...done].slice(-500)));
-  const log = `${new Date().toISOString()} — nguồn [${stats.join(" ")}] — xét ${done.length} job mới, thêm ${hits.length} vào danh sách` +
-    (failed ? `, ${failed} job chấm điểm lỗi (sẽ thử lại lần sau)` : "");
-  await env.STATE.put("lastRun", log);
-  return log;
+  const rec = { at: new Date().toISOString(), stats, done: done.length, added: hits.length, failed };
+  await env.STATE.put("lastRun", JSON.stringify(rec));
+  return rec;
 }
 
 // ---------- Import CV (PDF) / website thành profile ----------
@@ -192,7 +191,8 @@ const T = {
     st: { "Mới": "Mới", "Đã apply": "Đã apply", "Phỏng vấn": "Phỏng vấn", "Từ chối": "Từ chối", "Bỏ qua": "Bỏ qua" },
     statNew: "Mới", statApplied: "Đã apply", statInterview: "Phỏng vấn",
     imported: "Đã phân tích xong. Kiểm tra lại hồ sơ bên dưới, sửa nếu cần rồi bấm Lưu hồ sơ.", saved: "Đã lưu hồ sơ.",
-    noprofile: "Chưa có hồ sơ, hãy thêm CV trước.", errPrefix: "Lỗi: ", runPrefix: "Đã chạy xong. ",
+    noprofile: "Chưa có hồ sơ, hãy thêm CV trước.", errPrefix: "Lỗi: ", run: "Đã chạy xong, xem kết quả ở cuối trang.",
+    logFmt: r => `${r.at.slice(0, 16).replace("T", " ")} UTC — nguồn [${r.stats.join(" ")}] — xét ${r.done} job mới, thêm ${r.added} vào danh sách` + (r.failed ? `, ${r.failed} job chấm điểm lỗi (sẽ thử lại lần sau)` : ""),
   },
   en: {
     eyebrow: "Remote · Marketing · Scored by Gemini", h1: "Remote jobs that fit you",
@@ -209,11 +209,12 @@ const T = {
     st: { "Mới": "New", "Đã apply": "Applied", "Phỏng vấn": "Interview", "Từ chối": "Rejected", "Bỏ qua": "Skipped" },
     statNew: "New", statApplied: "Applied", statInterview: "Interview",
     imported: "Analysis done. Review the profile below, edit if needed, then press Save profile.", saved: "Profile saved.",
-    noprofile: "No profile yet, add your CV first.", errPrefix: "Error: ", runPrefix: "Run finished. ",
+    noprofile: "No profile yet, add your CV first.", errPrefix: "Error: ", run: "Run finished, see the result at the bottom of the page.",
+    logFmt: r => `${r.at.slice(0, 16).replace("T", " ")} UTC — sources [${r.stats.join(" ")}] — checked ${r.done} new jobs, added ${r.added} to the list` + (r.failed ? `, ${r.failed} jobs failed to score (will retry next time)` : ""),
   },
 };
 const mapMsg = (t, m) =>
-  !m ? "" : T.vi[m] && typeof t[m] === "string" ? t[m] : m.startsWith("err:") ? t.errPrefix + m.slice(4) : m.startsWith("run:") ? t.runPrefix + m.slice(4) : m;
+  !m ? "" : T.vi[m] && typeof t[m] === "string" ? t[m] : m.startsWith("err:") ? t.errPrefix + m.slice(4) : m;
 
 const CSS = `
 :root{--bg:#fff;--fg:#000;--dim:#0000009e;--faint:#0000006b;--line:#00000024;--cell:#f4f4f4;
@@ -283,6 +284,9 @@ input[type=file]::file-selector-button{background:transparent;color:var(--fg);bo
 .ring{width:64px;height:64px}.ring svg{width:64px;height:64px}.ring b{font-size:18px}.info{grid-template-columns:1fr}}
 `;
 
+const fmtLog = (raw, t) => {   // log lưu dạng JSON để hiển thị đúng ngôn ngữ; log cũ (text) giữ nguyên
+  try { const r = JSON.parse(raw); return r && r.at ? t.logFmt(r) : raw; } catch { return raw; }
+};
 const ring = s => {   // vòng tròn phần trăm kiểu Jobright
   const C = 2 * Math.PI * 38, v = Math.max(0, Math.min(100, +s || 0));
   return `<div class=ring><svg width=92 height=92 viewBox="0 0 92 92"><circle cx=46 cy=46 r=38 fill=none stroke="#ffffff2e" stroke-width=5 />
@@ -336,7 +340,7 @@ ${msg ? `<p class=msg>${esc(mapMsg(t, msg))}</p>` : ""}
 <form class=card method=post action=/profile><h3>${t.profile}</h3>
 <textarea name=profile placeholder="${esc(t.ph)}">${esc(profile)}</textarea>
 <div style="margin-top:14px"><button class=btn>${t.save}</button></div></form></div></section>
-<p class=log>${t.lastRun}: ${esc(log) || t.never}</p></main></html>`;
+<p class=log>${t.lastRun}: ${esc(fmtLog(log, t)) || t.never}</p></main></html>`;
 };
 
 export default {
@@ -352,7 +356,7 @@ export default {
       const form = await req.formData();
       let msg = "";
       try {
-        if (path === "/run") { const r = await run(env); msg = r === "noprofile" ? "noprofile" : "run:" + r; }
+        if (path === "/run") { const r = await run(env); msg = r === "noprofile" ? "noprofile" : "run"; }
         if (path === "/import") { await importProfile(env, form); msg = "imported"; }
       } catch (e) { msg = "err:" + e.message; }
       if (path === "/profile") { await env.STATE.put("profile", form.get("profile")); msg = "saved"; }
