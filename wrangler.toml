@@ -13,7 +13,7 @@ id = "e325291d8b35468e89ff4f5ce10a71e1"   # namespace "state" đã tạo trong d
 crons = ["0 1 * * *"]   # 01:00 UTC = 08:00 giờ VN
 
 [vars]
-KEYWORDS = "marketing,growth,seo"
+KEYWORDS = "marketing,growth"
 MIN_SCORE = "70"
 CANDIDATE_LOCATION = "Vietnam (UTC+7)"   # Gemini loại job yêu cầu ở US/EU... không hợp với vị trí này
 MAX_PER_RUN = "60"   # số job mới tối đa chấm điểm mỗi lần chạy (10 job = 1 lệnh Gemini)
