@@ -3,6 +3,10 @@
 Cloudflare Worker tự tìm job remote mỗi sáng, chấm điểm bằng Gemini theo profile của bạn và hiện kết quả
 ngay trên trang quản lý `jobs.nganpt.space`.
 
+![Giao diện quản lý Job Hunter](docs/dashboard.png)
+
+*Ảnh minh hoạ giao diện quản lý, dùng dữ liệu giả.*
+
 ```
 Cron 8h VN → Worker tải job từ 8 nguồn → lọc từ khóa + 30 ngày → bỏ job đã thấy
           → Gemini chấm điểm theo profile → job ≥ MIN_SCORE được lưu vào KV
