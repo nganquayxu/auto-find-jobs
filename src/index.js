@@ -31,28 +31,28 @@ const SOURCES = {
   remotive: async () =>
     (await getJSON("https://remotive.com/api/remote-jobs?limit=100")).jobs.map(j => ({
       title: j.title, company: j.company_name, url: j.url, desc: j.description,
-      date: j.publication_date, tags: (j.tags || []).join(" ") })),
+      date: j.publication_date, loc: j.candidate_required_location, tags: (j.tags || []).join(" ") })),
 
   remoteok: async () =>
     (await getJSON("https://remoteok.com/api")).slice(1).map(j => ({
       title: j.position, company: j.company, url: j.url, desc: j.description,
-      date: j.date, tags: (j.tags || []).join(" ") })),
+      date: j.date, loc: j.location, tags: (j.tags || []).join(" ") })),
 
   jobicy: async () =>
     (await getJSON("https://jobicy.com/api/v2/remote-jobs?count=50")).jobs.map(j => ({
       title: j.jobTitle, company: j.companyName, url: j.url, desc: j.jobDescription,
-      date: j.pubDate, tags: [].concat(j.jobIndustry || [], j.jobType || []).join(" ") })),
+      date: j.pubDate, loc: [].concat(j.jobGeo || []).join(", "), tags: [].concat(j.jobIndustry || [], j.jobType || []).join(" ") })),
 
   himalayas: async () =>
     (await getJSON("https://himalayas.app/jobs/api?limit=50")).jobs.map(j => ({
       title: j.title, company: j.companyName, url: j.applicationLink || j.guid,
       desc: j.description || j.excerpt, date: j.pubDate ? new Date(j.pubDate * 1000 || j.pubDate) : null,
-      tags: (j.categories || []).join(" ") })),
+      loc: [].concat(j.locationRestrictions || []).join(", "), tags: (j.categories || []).join(" ") })),
 
   arbeitnow: async () =>
     (await getJSON("https://www.arbeitnow.com/api/job-board-api")).data.filter(j => j.remote).map(j => ({
       title: j.title, company: j.company_name, url: j.url, desc: j.description,
-      date: new Date(j.created_at * 1000), tags: (j.tags || []).join(" ") })),
+      date: new Date(j.created_at * 1000), loc: j.location, tags: (j.tags || []).join(" ") })),
 
   // RSS: desc là hàm, chỉ đọc nội dung dài của những job đã qua bộ lọc từ khóa (đỡ tốn CPU)
   weworkremotely: async () => {
@@ -60,7 +60,7 @@ const SOURCES = {
     return xml.split("<item>").slice(1).map(it => {
       const [company, ...t] = xmlTag(it, "title").split(": ");
       return { title: t.join(": ") || company, company: t.length ? company : "", url: xmlTag(it, "link"),
-        desc: () => xmlTag(it, "description"), date: xmlTag(it, "pubDate"), tags: "" };
+        desc: () => xmlTag(it, "description"), loc: xmlTag(it, "region"), date: xmlTag(it, "pubDate"), tags: "" };
     });
   },
 
@@ -78,7 +78,7 @@ const SOURCES = {
   workingnomads: async () =>
     (await getJSON("https://www.workingnomads.com/api/exposed_jobs/")).map(j => ({
       title: j.title, company: j.company_name, url: j.url, desc: j.description,
-      date: j.pub_date, tags: [j.category_name, j.tags].flat().filter(Boolean).join(" ") })),
+      date: j.pub_date, loc: j.location, tags: [j.category_name, j.tags].flat().filter(Boolean).join(" ") })),
 };
 
 // Tải job mới nhất từ mọi nguồn, rồi lọc theo từ khóa trong tiêu đề + đăng trong 30 ngày
@@ -99,10 +99,14 @@ async function fetchJobs(env) {
 
 // ---------- Chấm điểm bằng Gemini ----------
 async function scoreBatch(env, profile, jobs) {
-  const list = jobs.map((j, i) => `#${i} ${j.title} @ ${j.company}\n${j.desc}`).join("\n---\n");
+  const list = jobs.map((j, i) => `#${i} ${j.title} @ ${j.company}\nLocation: ${j.loc || "không ghi"}\n${j.desc}`).join("\n---\n");
+  const where = env.CANDIDATE_LOCATION || "Vietnam (UTC+7)";
   const txt = await gemini(env, [{ text:
-    `Hồ sơ ứng viên:\n${profile}\n\nChấm độ phù hợp 0-100 cho từng job dưới đây.\n` +
-    `Trả JSON: [{"i":số,"score":số,"reason":"1-2 câu tiếng Việt","reason_en":"same reason in 1-2 English sentences"}]\n\n${list}` }], true);
+    `Hồ sơ ứng viên:\n${profile}\n\nỨng viên sống ở: ${where}. Ứng viên KHÔNG thể làm job yêu cầu ở/được phép làm việc tại một vùng cụ thể ` +
+    `(US, Canada, EU, UK, "must be based in ...", cần work authorization, cần overlap múi giờ Mỹ/châu Âu, chỉ nhận ứng viên một số nước không gồm Việt Nam). ` +
+    `Với mỗi job: eligible=false nếu job bị giới hạn địa điểm/múi giờ như vậy; eligible=true nếu nhận "worldwide/anywhere", châu Á/APAC/Việt Nam, hoặc không nêu giới hạn nào.\n` +
+    `Chấm độ phù hợp 0-100 về chuyên môn cho từng job dưới đây.\n` +
+    `Trả JSON: [{"i":số,"score":số,"eligible":true|false,"reason":"1-2 câu tiếng Việt","reason_en":"same reason in 1-2 English sentences"}]\n\n${list}` }], true);
   return JSON.parse(txt);
 }
 
@@ -131,12 +135,13 @@ async function run(env) {
   const fresh = interleave(jobs.filter(j => !seen.includes(j.url))).slice(0, +env.MAX_PER_RUN || 60)
     .map(j => ({ ...j, desc: strip(typeof j.desc === "function" ? j.desc() : j.desc).slice(0, 1500) }));
   const hits = [], done = [];
-  let failed = 0;
+  let failed = 0, excluded = 0;
   for (let i = 0; i < fresh.length; i += 10) {
     const batch = fresh.slice(i, i + 10);
     try {
       for (const s of await scoreBatch(env, profile, batch)) {
         const j = batch[s.i];
+        if (j && s.eligible === false) { excluded++; continue; }   // job giới hạn US/EU... thì bỏ
         if (j && s.score >= +env.MIN_SCORE)
           hits.push({ title: j.title, company: j.company, url: j.url, source: j.source, score: s.score,
             reason: s.reason, reason_en: s.reason_en, date: new Date().toISOString().slice(0, 10), status: "Mới" });
@@ -147,7 +152,7 @@ async function run(env) {
   const stored = await loadJobs(env);
   await env.STATE.put("jobs", JSON.stringify([...hits, ...stored.filter(x => !hits.some(h => h.url === x.url))].slice(0, MAX_JOBS)));
   await env.STATE.put("seen", JSON.stringify([...seen, ...done].slice(-500)));
-  const rec = { at: new Date().toISOString(), stats, done: done.length, added: hits.length, failed };
+  const rec = { at: new Date().toISOString(), stats, done: done.length, added: hits.length, excluded, failed };
   await env.STATE.put("lastRun", JSON.stringify(rec));
   return rec;
 }
@@ -192,7 +197,7 @@ const T = {
     statNew: "Mới", statApplied: "Đã apply", statInterview: "Phỏng vấn",
     imported: "Đã phân tích xong. Kiểm tra lại hồ sơ bên dưới, sửa nếu cần rồi bấm Lưu hồ sơ.", saved: "Đã lưu hồ sơ.",
     noprofile: "Chưa có hồ sơ, hãy thêm CV trước.", errPrefix: "Lỗi: ", run: "Đã chạy xong, xem kết quả ở cuối trang.",
-    logFmt: r => `${r.at.slice(0, 16).replace("T", " ")} UTC — nguồn [${r.stats.join(" ")}] — xét ${r.done} job mới, thêm ${r.added} vào danh sách` + (r.failed ? `, ${r.failed} job chấm điểm lỗi (sẽ thử lại lần sau)` : ""),
+    logFmt: r => `${r.at.slice(0, 16).replace("T", " ")} UTC — nguồn [${r.stats.join(" ")}] — xét ${r.done} job mới, loại ${r.excluded || 0} job giới hạn khu vực, thêm ${r.added} vào danh sách` + (r.failed ? `, ${r.failed} job chấm điểm lỗi (sẽ thử lại lần sau)` : ""),
   },
   en: {
     eyebrow: "Remote · Marketing · Scored by Gemini", h1: "Remote jobs that fit you",
@@ -210,7 +215,7 @@ const T = {
     statNew: "New", statApplied: "Applied", statInterview: "Interview",
     imported: "Analysis done. Review the profile below, edit if needed, then press Save profile.", saved: "Profile saved.",
     noprofile: "No profile yet, add your CV first.", errPrefix: "Error: ", run: "Run finished, see the result at the bottom of the page.",
-    logFmt: r => `${r.at.slice(0, 16).replace("T", " ")} UTC — sources [${r.stats.join(" ")}] — checked ${r.done} new jobs, added ${r.added} to the list` + (r.failed ? `, ${r.failed} jobs failed to score (will retry next time)` : ""),
+    logFmt: r => `${r.at.slice(0, 16).replace("T", " ")} UTC — sources [${r.stats.join(" ")}] — checked ${r.done} new jobs, excluded ${r.excluded || 0} region-restricted, added ${r.added} to the list` + (r.failed ? `, ${r.failed} jobs failed to score (will retry next time)` : ""),
   },
 };
 const mapMsg = (t, m) =>
