@@ -103,8 +103,9 @@ async function scoreBatch(env, profile, jobs) {
   const where = env.CANDIDATE_LOCATION || "Vietnam (UTC+7)";
   const txt = await gemini(env, [{ text:
     `Hồ sơ ứng viên:\n${profile}\n\nỨng viên sống ở: ${where}. Ứng viên KHÔNG thể làm job yêu cầu ở/được phép làm việc tại một vùng cụ thể ` +
-    `(US, Canada, EU, UK, "must be based in ...", cần work authorization, cần overlap múi giờ Mỹ/châu Âu, chỉ nhận ứng viên một số nước không gồm Việt Nam). ` +
-    `Với mỗi job: eligible=false nếu job bị giới hạn địa điểm/múi giờ như vậy; eligible=true nếu nhận "worldwide/anywhere", châu Á/APAC/Việt Nam, hoặc không nêu giới hạn nào.\n` +
+    `(US, Canada, EU, UK, "must be based/located/reside in ...", cần work authorization hoặc quyền làm việc tại đó, chỉ nhận ứng viên một số nước không gồm Việt Nam). ` +
+    `Yêu cầu làm việc trùng/overlap múi giờ Mỹ hoặc châu Âu thì KHÔNG phải lý do loại, ứng viên chấp nhận được. ` +
+    `Với mỗi job: eligible=false chỉ khi job giới hạn nơi ở/quốc gia/quyền làm việc như trên; eligible=true nếu nhận "worldwide/anywhere", châu Á/APAC/Việt Nam, chỉ yêu cầu múi giờ, hoặc không nêu giới hạn nào.\n` +
     `Chấm độ phù hợp 0-100 về chuyên môn cho từng job dưới đây.\n` +
     `Trả JSON: [{"i":số,"score":số,"eligible":true|false,"reason":"1-2 câu tiếng Việt","reason_en":"same reason in 1-2 English sentences"}]\n\n${list}` }], true);
   return JSON.parse(txt);
