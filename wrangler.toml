@@ -15,6 +15,7 @@ crons = ["0 1 * * *"]   # 01:00 UTC = 08:00 giờ VN
 [vars]
 KEYWORDS = "marketing,growth,seo"
 MIN_SCORE = "70"
+GEMINI_MODEL = "gemini-3.5-flash"   # đổi tên model ở đây nếu muốn model khác
 
 # Secrets (KHÔNG ghi vào file này), đặt trong dashboard:
 #   GEMINI_API_KEY, ADMIN_PASSWORD
