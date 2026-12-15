@@ -352,6 +352,7 @@ ${msg ? `<p class=msg>${esc(mapMsg(t, msg))}</p>` : ""}
 export default {
   async scheduled(_ev, env, ctx) { ctx.waitUntil(run(env)); },
   async fetch(req, env) {
+    if (!env.ADMIN_PASSWORD) return new Response("ADMIN_PASSWORD chưa được cài / not set", { status: 503 });   // tránh mật khẩu mặc định "undefined"
     if (req.headers.get("Authorization") !== "Basic " + btoa("admin:" + env.ADMIN_PASSWORD))
       return new Response("Cần đăng nhập / Login required", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="jobs"' } });
     const url = new URL(req.url), path = url.pathname;
