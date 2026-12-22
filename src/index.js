@@ -197,7 +197,7 @@ const T = {
     st: { "Mới": "Mới", "Đã apply": "Đã apply", "Phỏng vấn": "Phỏng vấn", "Từ chối": "Từ chối", "Bỏ qua": "Bỏ qua" },
     statNew: "Mới", statApplied: "Đã apply", statInterview: "Phỏng vấn",
     imported: "Đã phân tích xong. Kiểm tra lại hồ sơ bên dưới, sửa nếu cần rồi bấm Lưu hồ sơ.", saved: "Đã lưu hồ sơ.",
-    noprofile: "Chưa có hồ sơ, hãy thêm CV trước.", errPrefix: "Lỗi: ", run: "Đã chạy xong, xem kết quả ở cuối trang.",
+    noprofile: "Chưa có hồ sơ, hãy thêm CV trước.", errPrefix: "Lỗi: ", ran: "Đã chạy xong, xem kết quả ở cuối trang.",
     logFmt: r => `${r.at.slice(0, 16).replace("T", " ")} UTC — nguồn [${r.stats.join(" ")}] — xét ${r.done} job mới, loại ${r.excluded || 0} job giới hạn khu vực, thêm ${r.added} vào danh sách` + (r.failed ? `, ${r.failed} job chấm điểm lỗi (sẽ thử lại lần sau)` : ""),
   },
   en: {
@@ -215,7 +215,7 @@ const T = {
     st: { "Mới": "New", "Đã apply": "Applied", "Phỏng vấn": "Interview", "Từ chối": "Rejected", "Bỏ qua": "Skipped" },
     statNew: "New", statApplied: "Applied", statInterview: "Interview",
     imported: "Analysis done. Review the profile below, edit if needed, then press Save profile.", saved: "Profile saved.",
-    noprofile: "No profile yet, add your CV first.", errPrefix: "Error: ", run: "Run finished, see the result at the bottom of the page.",
+    noprofile: "No profile yet, add your CV first.", errPrefix: "Error: ", ran: "Run finished, see the result at the bottom of the page.",
     logFmt: r => `${r.at.slice(0, 16).replace("T", " ")} UTC — sources [${r.stats.join(" ")}] — checked ${r.done} new jobs, excluded ${r.excluded || 0} region-restricted, added ${r.added} to the list` + (r.failed ? `, ${r.failed} jobs failed to score (will retry next time)` : ""),
   },
 };
@@ -234,7 +234,7 @@ background:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' 
 a{color:inherit;text-decoration:none;transition:color .2s}
 .wrap{max-width:1100px;margin:0 auto;padding:0 var(--pad);position:relative;z-index:1}
 .nav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
-.nav .wrap{display:flex;align-items:center;justify-content:space-between;height:60px;gap:12px}
+.nav .wrap{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;min-height:60px;padding-top:8px;padding-bottom:8px;gap:8px 12px}
 .logo{font:700 20px/1 var(--sans);letter-spacing:-.02em}
 .eyebrow{font:500 11px/1.4 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--faint)}
 .btn{display:inline-flex;align-items:center;gap:10px;border:1px solid var(--fg);background:transparent;color:var(--fg);border-radius:999px;
@@ -363,7 +363,7 @@ export default {
       const form = await req.formData();
       let msg = "";
       try {
-        if (path === "/run") { const r = await run(env); msg = r === "noprofile" ? "noprofile" : "run"; }
+        if (path === "/run") { const r = await run(env); msg = r === "noprofile" ? "noprofile" : "ran"; }
         if (path === "/import") { await importProfile(env, form); msg = "imported"; }
       } catch (e) { msg = "err:" + e.message; }
       if (path === "/profile") { await env.STATE.put("profile", form.get("profile")); msg = "saved"; }
