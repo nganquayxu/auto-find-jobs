@@ -17,7 +17,9 @@ KEYWORDS = "marketing,growth,social media,content,community,partnership,brand,bu
 MIN_SCORE = "70"
 CANDIDATE_LOCATION = "Vietnam (UTC+7)"   # Gemini loại job yêu cầu ở US/EU... không hợp với vị trí này
 MAX_PER_RUN = "60"   # số job mới tối đa chấm điểm mỗi lần chạy (10 job = 1 lệnh Gemini)
+LINKEDIN_MAX_USD = "0.15"   # trần tiền Apify cho mỗi lần gọi (mục Jobs và bài đăng là hai lần gọi)
 GEMINI_MODEL = "gemini-3.5-flash"   # đổi tên model ở đây nếu muốn model khác
 
 # Secrets (KHÔNG ghi vào file này), đặt trong dashboard:
 #   GEMINI_API_KEY, ADMIN_PASSWORD
+#   APIFY_TOKEN (tìm job LinkedIn), SCRAPECREATORS_API_KEY (thông tin công ty, không bắt buộc)

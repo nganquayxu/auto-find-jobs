@@ -97,9 +97,96 @@ async function fetchJobs(env) {
   return { jobs: [...new Map(jobs.map(j => [j.url, j])).values()], stats };
 }
 
+// ---------- LinkedIn: Apify tìm job và bài đăng tuyển dụng, ScrapeCreators tra thông tin công ty ----------
+const APIFY_ACTOR = "harvestapi~linkedin-job-search";   // không cần đăng nhập LinkedIn, khoảng $0.001/job
+const APIFY_POSTS_ACTOR = "harvestapi~linkedin-post-search";   // tìm bài đăng, khoảng $0.0015-0.002/bài
+const LI_MAX_JOBS = 100;       // tổng số job tối đa mỗi lần tìm (cũng để không vượt 50 request/lần chạy)
+const LI_MAX_POSTS = 50;       // tổng số bài đăng tối đa mỗi lần tìm
+const LI_MAX_COMPANIES = 10;   // số công ty tối đa tra ScrapeCreators mỗi lần chạy (1 công ty = 1 credit)
+const LI_POSTED = ["24h", "week", "month"];
+const LI_WORKPLACE = ["remote", "hybrid", "office"];
+const LI_DEFAULT = { titles: ["marketing manager", "growth marketing", "social media manager", "content marketing", "community manager"],
+  posts: ["hiring marketing remote", "hiring growth marketer remote", "hiring social media remote", "tuyển marketing remote"],
+  locations: ["Vietnam"], posted: "week", workplace: "remote", max: 10, auto: true };
+
+const loadLinkedIn = async env => JSON.parse((await env.STATE.get("linkedin")) || "null");
+const splitList = (v, n) => [...new Set(String(v || "").split(/[,\n]/).map(x => x.trim().slice(0, 100)).filter(Boolean))].slice(0, n);
+function parseLinkedInForm(form) {
+  const cfg = {
+    titles: splitList(form.get("titles"), 5), posts: splitList(form.get("posts"), 5), locations: splitList(form.get("locations"), 3),
+    posted: LI_POSTED.includes(form.get("posted")) ? form.get("posted") : "week",
+    workplace: LI_WORKPLACE.includes(form.get("workplace")) ? form.get("workplace") : "",
+    max: Math.max(1, Math.min(50, Math.floor(+form.get("max")) || 10)), auto: !!form.get("auto"),
+  };
+  if (!cfg.titles.length && !cfg.posts.length) throw new Error("Cần ít nhất một chức danh hoặc một từ khóa bài đăng / Enter at least one job title or post keyword");
+  if (cfg.titles.length && !cfg.locations.length) throw new Error("Cần ít nhất một địa điểm / Enter at least one location");
+  return cfg;
+}
+
+// Chạy một actor Apify và chờ kết quả. fields: chỉ lấy các cột cần dùng cho nhẹ.
+async function apify(env, actor, fields, input) {
+  if (!env.APIFY_TOKEN) throw new Error("Chưa cài / missing APIFY_TOKEN");
+  const q = new URLSearchParams({ timeout: "240", maxTotalChargeUsd: env.LINKEDIN_MAX_USD || "0.15", fields });
+  const r = await fetch(`https://api.apify.com/v2/actors/${actor}/run-sync-get-dataset-items?${q}`, {
+    method: "POST", headers: { Authorization: `Bearer ${env.APIFY_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(input),
+  });
+  const d = await r.json().catch(() => null);
+  if (!r.ok || !Array.isArray(d)) throw new Error(`Apify ${r.status}${d?.error?.message ? ": " + d.error.message : ""}`);
+  return d;
+}
+
+async function fetchLinkedInJobs(env, cfg, posted) {
+  const d = await apify(env, APIFY_ACTOR, "id,title,linkedinUrl,postedDate,descriptionText,location,workplaceType,salary,applicants,company", {
+    searchQueries: cfg.titles, locations: cfg.locations, postedLimit: posted, ...(cfg.workplace && { workplaceType: [cfg.workplace] }),
+    maxItems: Math.min(cfg.max, Math.floor(LI_MAX_JOBS / (cfg.titles.length * cfg.locations.length))),   // tính cho từng cặp chức danh x địa điểm
+  });
+  const jobs = d.filter(j => j.title && (j.id || j.linkedinUrl)).map(j => {
+    const c = j.company || {}, loc = j.location?.linkedinText || "", wp = (j.workplaceType || "").replace(/_/g, "-");
+    return { source: "linkedin", title: j.title, company: c.name || "", desc: j.descriptionText, date: j.postedDate,
+      url: j.id ? `https://www.linkedin.com/jobs/view/${j.id}` : j.linkedinUrl.split("?")[0],   // bỏ tham số theo dõi để không trùng job
+      loc: [loc, wp].filter(Boolean).join(" · "),
+      li: { loc, workplace: wp, salary: j.salary?.text || "", applicants: j.applicants ?? null, companyUrl: c.linkedinUrl || "",
+        size: c.employeeCount ? String(c.employeeCount) : "", industry: [].concat(c.industries || []).map(x => x?.name || x).filter(x => typeof x === "string").join(", ") } };
+  });
+  return [...new Map(jobs.map(j => [j.url, j])).values()].slice(0, LI_MAX_JOBS);
+}
+
+// Bài đăng thường trên LinkedIn. Chưa biết vị trí/công ty, và có thể là bài của người đang tìm việc: để Gemini đọc và phân loại.
+async function fetchLinkedInPosts(env, cfg, posted) {
+  const d = await apify(env, APIFY_POSTS_ACTOR, "id,linkedinUrl,content,author,postedAt", {
+    searchQueries: cfg.posts, postedLimit: posted, sortBy: "relevance", maxPosts: Math.min(cfg.max, Math.floor(LI_MAX_POSTS / cfg.posts.length)),
+  });
+  const posts = d.filter(p => p.linkedinUrl && p.content).map(p => {
+    const a = p.author || {};
+    return { source: "linkedin post", post: true, title: p.content.trim().split("\n")[0].slice(0, 120), company: a.name || "", desc: p.content,
+      date: p.postedAt?.date, url: p.linkedinUrl.split("?")[0], loc: "",
+      li: { author: a.name || "", authorUrl: (a.linkedinUrl || "").split("?")[0], authorInfo: (a.info || "").slice(0, 160),
+        companyUrl: a.type === "company" ? (a.linkedinUrl || "").split("?")[0] : "" } };
+  });
+  return [...new Map(posts.map(p => [p.url, p])).values()].slice(0, LI_MAX_POSTS);
+}
+
+// Bổ sung thông tin công ty cho các job đạt điểm. Lỗi ở đây chỉ làm thiếu thông tin, không làm mất job.
+async function enrichCompanies(env, hits, stored) {
+  if (!env.SCRAPECREATORS_API_KEY) return "";
+  const cache = new Map(stored.filter(j => j.li?.co).map(j => [j.li.companyUrl, j.li.co]));   // công ty đã tra rồi thì dùng lại
+  const urls = [...new Set(hits.map(h => h.li?.companyUrl).filter(u => u && !cache.has(u)))].slice(0, LI_MAX_COMPANIES);
+  const res = await Promise.allSettled(urls.map(async u => {
+    const r = await fetch(`https://api.scrapecreators.com/v1/linkedin/company?${new URLSearchParams({ url: u })}`,
+      { headers: { "x-api-key": env.SCRAPECREATORS_API_KEY } });
+    if (!r.ok) throw new Error(r.status);
+    const c = await r.json(), f = c.funding?.lastRound;
+    cache.set(u, { website: c.website || "", industry: c.industry || "", size: c.size || (c.employeeCount ? String(c.employeeCount) : ""),
+      hq: c.headquarters || "", founded: c.founded || "", funding: [f?.type, f?.amount].filter(Boolean).join(" ") });
+  }));
+  hits.forEach(h => { if (h.li && cache.has(h.li.companyUrl)) h.li.co = cache.get(h.li.companyUrl); });
+  const bad = res.find(x => x.status === "rejected");
+  return urls.length ? `scrapecreators:${bad ? `ERR(${bad.reason.message})` : urls.length}` : "";
+}
+
 // ---------- Chấm điểm bằng Gemini ----------
 async function scoreBatch(env, profile, jobs) {
-  const list = jobs.map((j, i) => `#${i} ${j.title} @ ${j.company}\nLocation: ${j.loc || "không ghi"}\n${j.desc}`).join("\n---\n");
+  const list = jobs.map((j, i) => `#${i} ${j.post ? "[BÀI ĐĂNG LINKEDIN] người đăng:" : j.title + " @"} ${j.company}\nLocation: ${j.loc || "không ghi"}\n${j.desc}`).join("\n---\n");
   const where = env.CANDIDATE_LOCATION || "Vietnam (UTC+7)";
   const txt = await gemini(env, [{ text:
     `Hồ sơ ứng viên:\n${profile}\n\nỨng viên sống ở: ${where}. Ứng viên KHÔNG thể làm job yêu cầu ở/được phép làm việc tại một vùng cụ thể ` +
@@ -107,6 +194,8 @@ async function scoreBatch(env, profile, jobs) {
     `Yêu cầu làm việc trùng/overlap múi giờ Mỹ hoặc châu Âu thì KHÔNG phải lý do loại, ứng viên chấp nhận được. ` +
     `Với mỗi job: eligible=false chỉ khi job giới hạn nơi ở/quốc gia/quyền làm việc như trên; eligible=true nếu nhận "worldwide/anywhere", châu Á/APAC/Việt Nam, chỉ yêu cầu múi giờ, hoặc không nêu giới hạn nào.\n` +
     `Chấm độ phù hợp 0-100 về chuyên môn cho từng job dưới đây.\n` +
+    (jobs.some(j => j.post) ? `Mục ghi [BÀI ĐĂNG LINKEDIN] là bài viết trên mạng xã hội: thêm "hiring":true chỉ khi người đăng đang tuyển người cho một vị trí cụ thể, ` +
+      `"hiring":false nếu là người đang tìm việc, chia sẻ kinh nghiệm, quảng cáo khóa học/dịch vụ hoặc tin đã đóng. Khi hiring=true, thêm "title" là tên vị trí hợp với ứng viên nhất và "company" là công ty tuyển ("" nếu không rõ).\n` : "") +
     `Trả JSON: [{"i":số,"score":số,"eligible":true|false,"reason":"1-2 câu tiếng Việt","reason_en":"same reason in 1-2 English sentences"}]\n\n${list}` }], true);
   return JSON.parse(txt);
 }
@@ -128,14 +217,28 @@ function interleave(jobs) {
   return out;
 }
 
-// ---------- Luồng chính (cron gọi hàm này mỗi sáng) ----------
-async function run(env) {
+// ---------- Luồng chính ----------
+// mode: "cron" = mọi nguồn + LinkedIn nếu đã bật tự động; "free" = nút Chạy ngay, chỉ nguồn miễn phí; "linkedin" = chỉ LinkedIn
+async function run(env, mode) {
   const profile = await env.STATE.get("profile");
   if (!profile) return "noprofile";
   const seen = JSON.parse((await env.STATE.get("seen")) || "[]");
   const known = new Set([...seen, ...(await loadJobs(env)).map(j => j.url)]);   // job đã có trong danh sách thì không chấm lại
-  const { jobs, stats } = await fetchJobs(env);
-  const fresh = interleave(jobs.filter(j => !known.has(j.url))).slice(0, +env.MAX_PER_RUN || 60)
+  const { jobs, stats } = mode === "linkedin" ? { jobs: [], stats: [] } : await fetchJobs(env);
+  const cfg = mode === "free" ? null : await loadLinkedIn(env);
+  const li = [];
+  if (cfg && (mode === "linkedin" || cfg.auto)) {
+    const posted = mode === "cron" ? "24h" : cfg.posted;   // chạy hằng ngày chỉ cần tin mới trong 24h, đỡ tốn tiền
+    const tasks = [cfg.titles.length && ["linkedin", fetchLinkedInJobs], cfg.posts.length && ["linkedin-posts", fetchLinkedInPosts]].filter(Boolean);
+    const res = await Promise.allSettled(tasks.map(([, f]) => f(env, cfg, posted)));
+    if (mode === "linkedin" && res.every(x => x.status === "rejected")) throw res[0].reason;
+    res.forEach((x, i) => {
+      if (x.status === "fulfilled") li.push(...x.value);
+      stats.push(`${tasks[i][0]}:${x.status === "fulfilled" ? x.value.length : `ERR(${x.reason.message})`}`);
+    });
+  }
+  // job LinkedIn đã trả tiền nên luôn được chấm hết, không tính vào MAX_PER_RUN
+  const fresh = [...li.filter(j => !known.has(j.url)), ...interleave(jobs.filter(j => !known.has(j.url))).slice(0, +env.MAX_PER_RUN || 60)]
     .map(j => ({ ...j, desc: strip(typeof j.desc === "function" ? j.desc() : j.desc).slice(0, 1500) }));
   const hits = [], done = [];
   let failed = 0, excluded = 0;
@@ -145,9 +248,11 @@ async function run(env) {
       for (const s of await scoreBatch(env, profile, batch)) {
         const j = batch[s.i];
         if (j && s.eligible === false) { excluded++; continue; }   // job giới hạn US/EU... thì bỏ
+        if (j?.post && s.hiring !== true) continue;   // bài đăng không phải tin tuyển dụng
         if (j && s.score >= +env.MIN_SCORE)
-          hits.push({ title: j.title, company: j.company, url: j.url, source: j.source, score: s.score,
-            reason: s.reason, reason_en: s.reason_en, date: new Date().toISOString().slice(0, 10), status: "Mới" });
+          hits.push({ title: (j.post && s.title) || j.title, company: (j.post && s.company) || j.company, url: j.url, source: j.source, score: s.score,
+            reason: s.reason, reason_en: s.reason_en, date: new Date().toISOString().slice(0, 10), status: "Mới",
+            ...(j.li && { li: j.li }) });
       }
       done.push(...batch.map(j => j.url));   // chỉ đánh dấu "đã xét" những job chấm điểm thành công
     } catch { failed += batch.length; }
@@ -155,6 +260,8 @@ async function run(env) {
   const stored = await loadJobs(env);
   // trùng URL thì giữ bản đã lưu, để không mất trạng thái người dùng đã chọn
   const added = hits.filter(h => !stored.some(x => x.url === h.url));
+  const note = await enrichCompanies(env, added, stored);
+  if (note) stats.push(note);
   await env.STATE.put("jobs", JSON.stringify([...added, ...stored].slice(0, MAX_JOBS)));
   await env.STATE.put("seen", JSON.stringify([...seen, ...done].slice(-MAX_SEEN)));
   const rec = { at: new Date().toISOString(), stats, done: done.length, added: added.length, excluded, failed };
@@ -198,6 +305,12 @@ const T = {
     profile: "Hồ sơ (sửa được)", ph: "Chưa có nội dung. Hãy thêm CV hoặc website.", save: "Lưu hồ sơ",
     lastRun: "Lần chạy cuối", never: "chưa có", source: "Nguồn", added: "Ngày thêm", open: "Xem job",
     today: "Hôm nay", ago: n => `${n} ngày trước`, great: "Rất phù hợp", good: "Khá phù hợp", fair: "Tạm được",
+    liEyebrow: "LinkedIn", liTitle: "Tìm việc trên LinkedIn",
+    liLead: "Tìm cả mục Jobs lẫn các bài đăng tuyển người. Apify tìm, Gemini lọc và chấm điểm theo hồ sơ, rồi ScrapeCreators bổ sung thông tin công ty. Phí Apify khoảng 0,001 USD mỗi job và 0,002 USD mỗi bài đăng.",
+    liTitles: "Mục Jobs: chức danh (tối đa 5, cách nhau bằng dấu phẩy, để trống nếu không tìm)", liPosts: "Bài đăng: từ khóa (tối đa 5, cách nhau bằng dấu phẩy, để trống nếu không tìm)", author: "Người đăng", liLocs: "Mục Jobs: địa điểm (tối đa 3, cách nhau bằng dấu phẩy)", liPosted: "Đăng trong", liWp: "Mục Jobs: hình thức", liMax: "Kết quả mỗi từ khóa",
+    liAuto: "Tự tìm mỗi sáng 8h (chỉ tin đăng trong 24 giờ)", liSearch: "Lưu và tìm ngay", liSave: "Chỉ lưu", liSaved: "Đã lưu cài đặt LinkedIn.",
+    posted: { "24h": "24 giờ", week: "1 tuần", month: "1 tháng" }, wp: { "": "Tất cả", remote: "Remote", hybrid: "Hybrid", office: "Tại văn phòng", "on-site": "Tại văn phòng" },
+    liOk: "đã kết nối", liNo: "chưa có key", place: "Địa điểm", salary: "Lương", applicants: "Ứng viên", company: "Công ty", people: "nhân viên", since: "từ", web: "Website",
     st: { "Mới": "Mới", "Đã apply": "Đã apply", "Phỏng vấn": "Phỏng vấn", "Từ chối": "Từ chối", "Bỏ qua": "Bỏ qua" },
     statNew: "Mới", statApplied: "Đã apply", statInterview: "Phỏng vấn",
     imported: "Đã phân tích xong. Kiểm tra lại hồ sơ bên dưới, sửa nếu cần rồi bấm Lưu hồ sơ.", saved: "Đã lưu hồ sơ.",
@@ -216,6 +329,12 @@ const T = {
     profile: "Profile (editable)", ph: "Nothing here yet. Add your CV or website.", save: "Save profile",
     lastRun: "Last run", never: "never", source: "Source", added: "Added", open: "View job",
     today: "Today", ago: n => `${n} day${n === 1 ? "" : "s"} ago`, great: "Great match", good: "Good match", fair: "Fair match",
+    liEyebrow: "LinkedIn", liTitle: "Search LinkedIn jobs",
+    liLead: "Searches both the Jobs tab and posts from people who are hiring. Apify searches, Gemini filters and scores against your profile, then ScrapeCreators adds company details. Apify costs about $0.001 per job and $0.002 per post.",
+    liTitles: "Jobs tab: titles (up to 5, comma separated, blank to skip)", liPosts: "Posts: keywords (up to 5, comma separated, blank to skip)", author: "Posted by", liLocs: "Jobs tab: locations (up to 3, comma separated)", liPosted: "Posted within", liWp: "Jobs tab: workplace", liMax: "Results per keyword",
+    liAuto: "Search every morning at 8am (last 24 hours only)", liSearch: "Save and search now", liSave: "Save only", liSaved: "LinkedIn settings saved.",
+    posted: { "24h": "24 hours", week: "1 week", month: "1 month" }, wp: { "": "Any", remote: "Remote", hybrid: "Hybrid", office: "On-site", "on-site": "On-site" },
+    liOk: "connected", liNo: "no key yet", place: "Location", salary: "Salary", applicants: "Applicants", company: "Company", people: "employees", since: "since", web: "Website",
     st: { "Mới": "New", "Đã apply": "Applied", "Phỏng vấn": "Interview", "Từ chối": "Rejected", "Bỏ qua": "Skipped" },
     statNew: "New", statApplied: "Applied", statInterview: "Interview",
     imported: "Analysis done. Review the profile below, edit if needed, then press Save profile.", saved: "Profile saved.",
@@ -275,12 +394,13 @@ h2{font:700 32px/1.1 var(--sans);letter-spacing:-.03em;margin:8px 0 8px}
 .ring{position:relative;width:92px;height:92px}.ring svg{transform:rotate(-90deg)}
 .ring b{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font:700 26px/1 var(--sans)}.ring b small{font-size:13px;margin:6px 0 0 1px}
 .rt .lab{font:700 13px/1.3 var(--sans);letter-spacing:.06em;text-transform:uppercase}
-select,input[type=url],textarea{width:100%;background:#fff;color:var(--fg);border:1px solid var(--line);border-radius:0;padding:11px 12px;font:400 14px/1.5 var(--sans)}
+select,input[type=url],input[type=text],input[type=number],textarea{width:100%;background:#fff;color:var(--fg);border:1px solid var(--line);border-radius:0;padding:11px 12px;font:400 14px/1.5 var(--sans)}
 select{width:auto;font:500 11px/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;border-radius:999px;padding:10px 14px;cursor:pointer}
 select:focus,input:focus,textarea:focus{outline:none;border-color:var(--fg)}
 textarea{min-height:300px;resize:vertical;font:400 13px/1.6 var(--mono)}
 .empty{padding:44px 16px;color:var(--faint);border:1px dashed var(--line);border-radius:16px;text-align:center}
 .section{padding:56px 0 8px}
+.four{display:grid;grid-template-columns:repeat(3,1fr);gap:0 20px}.four select{width:100%}.acts{display:flex;gap:10px;flex-wrap:wrap}
 .cards{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:22px}
 .card{border:1px solid var(--line);background:var(--cell);padding:24px;border-radius:16px}
 .card h3{font:700 20px/1.2 var(--sans);letter-spacing:-.02em;margin:0 0 12px}
@@ -291,7 +411,7 @@ input[type=file]::file-selector-button{background:transparent;color:var(--fg);bo
 .log{font:400 11px/1.7 var(--mono);color:var(--faint);word-break:break-word;margin:40px 0 0;padding:18px 0 64px;border-top:1px solid var(--line)}
 @media(max-width:760px){.stats{grid-template-columns:1fr 1fr}.stat:nth-child(2){border-right:0}.stat:nth-child(-n+2){border-bottom:1px solid var(--line)}
 .cards{grid-template-columns:1fr}.job{grid-template-columns:1fr}.rt{flex-direction:row;justify-content:flex-start;padding:14px 18px;gap:16px}
-.ring{width:64px;height:64px}.ring svg{width:64px;height:64px}.ring b{font-size:18px}.info{grid-template-columns:1fr}}
+.four{grid-template-columns:1fr}.ring{width:64px;height:64px}.ring svg{width:64px;height:64px}.ring b{font-size:18px}.info{grid-template-columns:1fr}}
 `;
 
 const fmtLog = (raw, t) => {   // log lưu dạng JSON để hiển thị đúng ngôn ngữ; log cũ (text) giữ nguyên
@@ -303,8 +423,34 @@ const ring = s => {   // vòng tròn phần trăm kiểu Jobright
 <circle cx=46 cy=46 r=38 fill=none stroke="#fff" stroke-width=5 stroke-linecap=round stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${(C * (1 - v / 100)).toFixed(1)}" /></svg><b>${v}<small>%</small></b></div>`;
 };
 
+// Các ô thông tin thêm của job LinkedIn
+const liInfo = (li, t) => {
+  if (!li) return "";
+  const c = li.co || {}, size = c.size || li.size, cell = (k, v) => (v ? `<div><span class=eyebrow>${k}</span><span class=v>${v}</span></div>` : "");
+  const co = [c.industry || li.industry, size && (/[a-z]/i.test(size) ? size : `${size} ${t.people}`), c.hq, c.founded && `${t.since} ${c.founded}`, c.funding].filter(Boolean).join(" · ");
+  const author = li.author ? `<a href="${esc(safeUrl(li.authorUrl))}" target=_blank rel="noopener noreferrer">${esc(li.author)}</a>${li.authorInfo ? " · " + esc(li.authorInfo) : ""}` : "";
+  return cell(t.author, author) + cell(t.place, esc([li.loc, t.wp[li.workplace] || li.workplace].filter(Boolean).join(" · "))) + cell(t.salary, esc(li.salary)) +
+    cell(t.applicants, li.applicants == null ? "" : esc(String(li.applicants))) + cell(t.company, esc(co)) +
+    (c.website ? cell(t.web, `<a href="${esc(safeUrl(c.website))}" target=_blank rel="noopener noreferrer">${esc(c.website.replace(/^https?:\/\/(www\.)?|\/$/g, ""))} ↗</a>`) : "");
+};
+const liForm = (cfg, keys, t) => {
+  const opts = (vals, cur, names) => vals.map(v => `<option value="${v}"${v === cur ? " selected" : ""}>${names[v]}</option>`).join("");
+  const key = (name, ok) => `<span class="pill${ok ? " g" : ""}">${name}: ${ok ? t.liOk : t.liNo}</span>`;
+  return `<section class=section id=linkedin><span class=eyebrow>${t.liEyebrow}</span><h2>${t.liTitle}</h2><p class=lead>${t.liLead}</p>
+<form class=card style="margin-top:22px" method=post action=/linkedin onsubmit="var b=event.submitter;if(b&&b.value==='search'){b.textContent='${t.running}';setTimeout(function(){b.disabled=true})}">
+<div class=pills>${key("Apify", keys.apify)}${key("ScrapeCreators", keys.sc)}</div>
+<label class=eyebrow for=li-t>${t.liTitles}</label><input type=text id=li-t name=titles value="${esc(cfg.titles.join(", "))}">
+<label class=eyebrow for=li-l>${t.liLocs}</label><input type=text id=li-l name=locations value="${esc(cfg.locations.join(", "))}">
+<label class=eyebrow for=li-q>${t.liPosts}</label><input type=text id=li-q name=posts value="${esc(cfg.posts.join(", "))}">
+<div class=four><div><label class=eyebrow for=li-p>${t.liPosted}</label><select id=li-p name=posted>${opts(LI_POSTED, cfg.posted, t.posted)}</select></div>
+<div><label class=eyebrow for=li-w>${t.liWp}</label><select id=li-w name=workplace>${opts([...LI_WORKPLACE, ""], cfg.workplace, t.wp)}</select></div>
+<div><label class=eyebrow for=li-m>${t.liMax}</label><input type=number id=li-m name=max min=1 max=50 value="${cfg.max}"></div></div>
+<label class=chk><input type=checkbox name=auto value=1${cfg.auto ? " checked" : ""}> ${t.liAuto}</label>
+<div class=acts><button class="btn solid" name=act value=search>${t.liSearch}</button><button class=btn name=act value=save>${t.liSave}</button></div></form></section>`;
+};
+
 // filter: "" = đang theo dõi (ẩn "Bỏ qua"), "all" = tất cả, hoặc đúng tên một trạng thái
-const page = ({ profile, log, msg, jobs, filter, lang }) => {
+const page = ({ profile, log, msg, jobs, filter, lang, linkedin, keys }) => {
   const t = T[lang] || T.vi;
   const shown = jobs.filter(j => filter === "all" || (filter ? j.status === filter : j.status !== "Bỏ qua"))
     .sort((a, b) => b.date.localeCompare(a.date) || b.score - a.score);
@@ -315,7 +461,7 @@ const page = ({ profile, log, msg, jobs, filter, lang }) => {
 <div class=pills><span class="pill g">${esc(age(j.date))}</span><span class=pill>${esc(j.source)}</span></div>
 <a class=t href="${esc(safeUrl(j.url))}" target=_blank rel="noopener noreferrer">${esc(dec(j.title))}</a>
 <p class=co><b>${esc(dec(j.company))}</b>${(lang === "en" ? j.reason_en || j.reason : j.reason) ? " / " + esc(lang === "en" ? j.reason_en || j.reason : j.reason) : ""}</p>
-<div class=info><div><span class=eyebrow>${t.source}</span><span class=v>${esc(j.source)}</span></div><div><span class=eyebrow>${t.added}</span><span class=v>${esc(j.date)}</span></div></div>
+<div class=info><div><span class=eyebrow>${t.source}</span><span class=v>${esc(j.source)}</span></div><div><span class=eyebrow>${t.added}</span><span class=v>${esc(j.date)}</span></div>${liInfo(j.li, t)}</div>
 <div class=bot><form method=post action=/status><input type=hidden name=url value="${esc(j.url)}"><input type=hidden name=f value="${esc(filter)}">
 <select name=status onchange="this.form.submit()">${STATUSES.map(s => `<option value="${s}"${s === j.status ? " selected" : ""}>${t.st[s]}</option>`).join("")}</select></form>
 <a class="btn solid" href="${esc(safeUrl(j.url))}" target=_blank rel="noopener noreferrer">${t.open} ↗</a></div></div>
@@ -339,6 +485,7 @@ ${msg ? `<p class=msg>${esc(mapMsg(t, msg))}</p>` : ""}
 <div class=stat><span class=eyebrow>${t.statInterview}</span><b>${count("Phỏng vấn")}</b></div></div>
 <nav class=tabs>${tab("", t.tracking)}${STATUSES.map(s => tab(s, `${t.st[s]} (${count(s)})`)).join("")}${tab("all", t.all)}</nav>
 <div>${rows || `<div class=empty>${hasProfile ? t.empty : t.emptyNoProfile}</div>`}</div>
+${liForm(linkedin || LI_DEFAULT, keys, t)}
 <section class=section id=cv><span class=eyebrow>${t.step}</span><h2>${t.cvTitle}</h2><p class=lead>${t.cvLead}</p>
 <div class=cards>
 <form class=card method=post action=/import enctype=multipart/form-data onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='${t.analyzing}'">
@@ -354,7 +501,7 @@ ${msg ? `<p class=msg>${esc(mapMsg(t, msg))}</p>` : ""}
 };
 
 export default {
-  async scheduled(_ev, env, ctx) { ctx.waitUntil(run(env)); },
+  async scheduled(_ev, env, ctx) { ctx.waitUntil(run(env, "cron")); },
   async fetch(req, env) {
     if (!env.ADMIN_PASSWORD) return new Response("ADMIN_PASSWORD chưa được cài / not set", { status: 503 });   // tránh mật khẩu mặc định "undefined"
     if (req.headers.get("Authorization") !== "Basic " + btoa("admin:" + env.ADMIN_PASSWORD))
@@ -367,7 +514,11 @@ export default {
       const form = await req.formData();
       let msg = "";
       try {
-        if (path === "/run") { const r = await run(env); msg = r === "noprofile" ? "noprofile" : "ran"; }
+        if (path === "/run") { const r = await run(env, "free"); msg = r === "noprofile" ? "noprofile" : "ran"; }
+        if (path === "/linkedin") {
+          await env.STATE.put("linkedin", JSON.stringify(parseLinkedInForm(form)));
+          msg = form.get("act") !== "search" ? "liSaved" : (await run(env, "linkedin")) === "noprofile" ? "noprofile" : "ran";
+        }
         if (path === "/import") { await importProfile(env, form); msg = "imported"; }
       } catch (e) { msg = "err:" + e.message; }
       if (path === "/profile") { await env.STATE.put("profile", form.get("profile")); msg = "saved"; }
@@ -383,6 +534,7 @@ export default {
     if (qLang === lang) headers["Set-Cookie"] = `lang=${lang}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax`;
     return new Response(page({
       profile: await env.STATE.get("profile"), log: await env.STATE.get("lastRun"), jobs: await loadJobs(env),
+      linkedin: await loadLinkedIn(env), keys: { apify: !!env.APIFY_TOKEN, sc: !!env.SCRAPECREATORS_API_KEY },
       filter: url.searchParams.get("f") || "", msg: url.searchParams.get("m") || "", lang,
     }), { headers });
   },
