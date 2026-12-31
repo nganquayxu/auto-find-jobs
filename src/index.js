@@ -114,6 +114,7 @@ async function scoreBatch(env, profile, jobs) {
 // ---------- Danh sách job đạt điểm, lưu trong KV (khóa "jobs") ----------
 const STATUSES = ["Mới", "Đã apply", "Phỏng vấn", "Từ chối", "Bỏ qua"];
 const MAX_JOBS = 300;
+const MAX_SEEN = 3000;   // đủ cho hơn 30 ngày x 60 job, để job còn trong hạn lọc không bị chấm lại
 const loadJobs = async env => JSON.parse((await env.STATE.get("jobs")) || "[]");
 
 // Xếp xen kẽ giữa các nguồn (mới nhất trước) để một nguồn nhiều job không chiếm hết suất 20 job/ngày
@@ -132,8 +133,9 @@ async function run(env) {
   const profile = await env.STATE.get("profile");
   if (!profile) return "noprofile";
   const seen = JSON.parse((await env.STATE.get("seen")) || "[]");
+  const known = new Set([...seen, ...(await loadJobs(env)).map(j => j.url)]);   // job đã có trong danh sách thì không chấm lại
   const { jobs, stats } = await fetchJobs(env);
-  const fresh = interleave(jobs.filter(j => !seen.includes(j.url))).slice(0, +env.MAX_PER_RUN || 60)
+  const fresh = interleave(jobs.filter(j => !known.has(j.url))).slice(0, +env.MAX_PER_RUN || 60)
     .map(j => ({ ...j, desc: strip(typeof j.desc === "function" ? j.desc() : j.desc).slice(0, 1500) }));
   const hits = [], done = [];
   let failed = 0, excluded = 0;
@@ -151,9 +153,11 @@ async function run(env) {
     } catch { failed += batch.length; }
   }
   const stored = await loadJobs(env);
-  await env.STATE.put("jobs", JSON.stringify([...hits, ...stored.filter(x => !hits.some(h => h.url === x.url))].slice(0, MAX_JOBS)));
-  await env.STATE.put("seen", JSON.stringify([...seen, ...done].slice(-500)));
-  const rec = { at: new Date().toISOString(), stats, done: done.length, added: hits.length, excluded, failed };
+  // trùng URL thì giữ bản đã lưu, để không mất trạng thái người dùng đã chọn
+  const added = hits.filter(h => !stored.some(x => x.url === h.url));
+  await env.STATE.put("jobs", JSON.stringify([...added, ...stored].slice(0, MAX_JOBS)));
+  await env.STATE.put("seen", JSON.stringify([...seen, ...done].slice(-MAX_SEEN)));
+  const rec = { at: new Date().toISOString(), stats, done: done.length, added: added.length, excluded, failed };
   await env.STATE.put("lastRun", JSON.stringify(rec));
   return rec;
 }
